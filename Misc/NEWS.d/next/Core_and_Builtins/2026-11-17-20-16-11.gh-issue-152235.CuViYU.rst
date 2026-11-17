@@ -1,0 +1,6 @@
+Fix full garbage collections becoming up to ten times slower after a large
+:class:`set` or :class:`frozenset` is built from an iterator that creates its
+elements, such as a generator, or from a large list, tuple or dict that then
+goes away.  The new set is tracked by the garbage collector ahead of the
+elements, and is still not reachable through :func:`gc.get_objects` until it
+is complete.
