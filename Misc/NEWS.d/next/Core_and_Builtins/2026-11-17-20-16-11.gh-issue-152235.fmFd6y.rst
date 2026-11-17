@@ -1,0 +1,5 @@
+Fix full garbage collections becoming up to ten times slower after a large
+:class:`set` or :class:`frozenset` becomes the only owner of its elements, as
+when it is built from a generator or from a list that then goes away.  The
+garbage collector now finds reachable objects without moving them, so it no
+longer reorders them in memory.
