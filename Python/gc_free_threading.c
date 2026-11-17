@@ -2577,6 +2577,30 @@ _PyGC_GetFreezeCount(PyInterpreterState *interp)
     return args.count;
 }
 
+/* Tracking at a reserved position: see _PyGC_Position in pycore_gc.h.  The
+   free-threaded GC doesn't keep objects in lists, so there is no position to
+   keep: objects are tracked normally. */
+
+int
+_PyGC_ReservePosition(_PyGC_Position *pos, PyObject *Py_UNUSED(hint))
+{
+    assert(pos->anchor == NULL);
+    return 0;
+}
+
+void
+_PyGC_ReleasePosition(_PyGC_Position *pos)
+{
+    Py_CLEAR(pos->anchor);
+}
+
+void
+_PyObject_GC_TrackAtPosition(PyObject *op, _PyGC_Position *pos)
+{
+    _PyObject_GC_TRACK(op);
+    _PyGC_ReleasePosition(pos);
+}
+
 /* C API for controlling the state of the garbage collector */
 int
 PyGC_Enable(void)

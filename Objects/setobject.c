@@ -1474,9 +1474,77 @@ make_new_set_untracked(PyTypeObject *type, PyObject *iterable)
     return (PyObject *)so;
 }
 
+// A set filled from these only gets elements that already exist (so are
+// already ahead of the set in the GC list) or that the GC doesn't track.
+static inline int
+fill_may_create_tracked_elements(PyTypeObject *tp)
+{
+    if (tp->tp_flags & (Py_TPFLAGS_LIST_SUBCLASS
+                        | Py_TPFLAGS_TUPLE_SUBCLASS
+                        | Py_TPFLAGS_DICT_SUBCLASS
+                        | Py_TPFLAGS_UNICODE_SUBCLASS))
+    {
+        return 0;
+    }
+    return !(tp == &PySet_Type || tp == &PyFrozenSet_Type ||
+             tp == &PyRange_Type || tp == &PyDictKeys_Type ||
+             tp == &PyDictValues_Type);
+}
+
+// gh-152235: a set is tracked only once it is filled, so that it can't be
+// found half-built.  If the fill creates the elements, as a generator does,
+// reserve the set's place in the GC list ahead of them before the fill, or
+// a full collection scatters them in memory.  An iterator is already ahead of
+// everything it yields, so it can lend its position.
+static int
+reserve_gc_position(PyObject *iterable, _PyGC_Position *pos)
+{
+    if (iterable == NULL
+        || !fill_may_create_tracked_elements(Py_TYPE(iterable)))
+    {
+        return 0;
+    }
+    PyObject *hint = PyIter_Check(iterable) ? iterable : NULL;
+    return _PyGC_ReservePosition(pos, hint);
+}
+
+// _PyObject_GC_TrackAtPosition() handles an unreserved position too, but
+// this keeps the common case inline.
+static inline void
+track_set_at(PyObject *so, _PyGC_Position *pos)
+{
+    if (pos->anchor != NULL) {
+        _PyObject_GC_TrackAtPosition(so, pos);
+    }
+    else {
+        _PyObject_GC_TRACK(so);
+    }
+}
+
+static PyObject *
+make_new_set_at_gc_position(PyTypeObject *type, PyObject *iterable)
+{
+    _PyGC_Position pos = _PyGC_POSITION_INIT;
+    if (reserve_gc_position(iterable, &pos) < 0) {
+        return NULL;
+    }
+    PyObject *so = make_new_set_untracked(type, iterable);
+    if (so == NULL) {
+        _PyGC_ReleasePosition(&pos);
+        return NULL;
+    }
+    track_set_at(so, &pos);
+    return so;
+}
+
 static PyObject *
 make_new_set(PyTypeObject *type, PyObject *iterable)
 {
+    if (iterable != NULL
+        && fill_may_create_tracked_elements(Py_TYPE(iterable)))
+    {
+        return make_new_set_at_gc_position(type, iterable);
+    }
     PyObject *so = make_new_set_untracked(type, iterable);
     if (so != NULL) {
         _PyObject_GC_TRACK(so);
@@ -1765,11 +1833,19 @@ set_union_impl(PySetObject *so, PyObject * const *others,
     PySetObject *result;
     PyObject *other;
     Py_ssize_t i;
+    _PyGC_Position pos = _PyGC_POSITION_INIT;
 
+    for (i = 0; i < others_length && pos.anchor == NULL; i++) {
+        if (reserve_gc_position(others[i], &pos) < 0) {
+            return NULL;
+        }
+    }
     result = (PySetObject *)make_new_set_basetype_untracked(Py_TYPE(so),
                                                             (PyObject *)so);
-    if (result == NULL)
+    if (result == NULL) {
+        _PyGC_ReleasePosition(&pos);
         return NULL;
+    }
 
     for (i = 0; i < others_length; i++) {
         other = others[i];
@@ -1777,10 +1853,11 @@ set_union_impl(PySetObject *so, PyObject * const *others,
             continue;
         if (set_update_local(result, other)) {
             Py_DECREF(result);
+            _PyGC_ReleasePosition(&pos);
             return NULL;
         }
     }
-    _PyObject_GC_TRACK(result);
+    track_set_at((PyObject *)result, &pos);
     return (PyObject *)result;
 }
 
@@ -1829,6 +1906,7 @@ set_intersection(PySetObject *so, PyObject *other)
     PyObject *key, *it, *tmp;
     Py_hash_t hash;
     int rv;
+    _PyGC_Position pos = _PyGC_POSITION_INIT;
 
     if ((PyObject *)so == other)
         return set_copy_impl(so);
@@ -1870,9 +1948,14 @@ set_intersection(PySetObject *so, PyObject *other)
         return (PyObject *)result;
     }
 
+    if (reserve_gc_position(other, &pos) < 0) {
+        Py_DECREF(result);
+        return NULL;
+    }
     it = PyObject_GetIter(other);
     if (it == NULL) {
         Py_DECREF(result);
+        _PyGC_ReleasePosition(&pos);
         return NULL;
     }
 
@@ -1896,14 +1979,16 @@ set_intersection(PySetObject *so, PyObject *other)
     Py_DECREF(it);
     if (PyErr_Occurred()) {
         Py_DECREF(result);
+        _PyGC_ReleasePosition(&pos);
         return NULL;
     }
-    _PyObject_GC_TRACK(result);
+    track_set_at((PyObject *)result, &pos);
     return (PyObject *)result;
   error:
     Py_DECREF(it);
     Py_DECREF(result);
     Py_DECREF(key);
+    _PyGC_ReleasePosition(&pos);
     return NULL;
 }
 
@@ -2468,20 +2553,24 @@ static PyObject *
 set_symmetric_difference_impl(PySetObject *so, PyObject *other)
 /*[clinic end generated code: output=270ee0b5d42b0797 input=8c29b0be90d47feb]*/
 {
+    _PyGC_Position pos = _PyGC_POSITION_INIT;
+    if (reserve_gc_position(other, &pos) < 0) {
+        return NULL;
+    }
     PySetObject *result =
         (PySetObject *)make_new_set_basetype_untracked(Py_TYPE(so), NULL);
     if (result == NULL) {
+        _PyGC_ReleasePosition(&pos);
         return NULL;
     }
-    if (set_update_lock_held(result, other) < 0) {
+    if (set_update_lock_held(result, other) < 0
+        || set_symmetric_difference_update_set(result, so) < 0)
+    {
         Py_DECREF(result);
+        _PyGC_ReleasePosition(&pos);
         return NULL;
     }
-    if (set_symmetric_difference_update_set(result, so) < 0) {
-        Py_DECREF(result);
-        return NULL;
-    }
-    _PyObject_GC_TRACK(result);
+    track_set_at((PyObject *)result, &pos);
     return (PyObject *)result;
 }
 
