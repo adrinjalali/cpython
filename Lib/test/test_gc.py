@@ -900,6 +900,21 @@ class GCTests(unittest.TestCase):
         )
 
     @requires_gil_enabled('need generational GC')
+    def test_collection_keeps_list_order(self):
+        # gh-152235: a collection doesn't reorder reachable objects, even ones
+        # whose only referrer comes after them in the list (here, a set built
+        # from a list that went away).
+        class K:
+            pass
+        with support.disable_gc():
+            s = set([K() for _ in range(1000)])
+            before = [id(o) for o in gc.get_objects() if type(o) is K]
+        gc.collect()
+        after = [id(o) for o in gc.get_objects() if type(o) is K]
+        self.assertEqual(len(after), len(s))
+        self.assertEqual(after, before)
+
+    @requires_gil_enabled('need generational GC')
     def test_get_objects_generations(self):
         gc.collect()
         l = []
