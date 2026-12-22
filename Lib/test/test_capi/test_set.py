@@ -1,3 +1,4 @@
+import gc
 import unittest
 
 from test.support import import_helper
@@ -329,6 +330,17 @@ class TestSetCAPI(BaseSetTests, unittest.TestCase):
         self.assertEqual(get_table_size(s), 524_288, len(s))
         s -= set(range(140_000))
         self.assertEqual(get_table_size(s), 131_072, len(s))
+
+    def test_subclass_with_custom_tp_alloc(self):
+        # gh-152235: building one from an iterable calls its tp_alloc.
+        for cls in (_testcapi.SetWithCustomAlloc,
+                    _testcapi.FrozenSetWithCustomAlloc):
+            with self.subTest(cls=cls):
+                calls = _testcapi.set_custom_alloc_calls()
+                s = cls(x for x in range(3))
+                self.assertEqual(_testcapi.set_custom_alloc_calls(), calls + 1)
+                self.assertEqual(s, {0, 1, 2})
+                self.assertTrue(gc.is_tracked(s))
 
 
 class TestInternalCAPI(BaseSetTests, unittest.TestCase):

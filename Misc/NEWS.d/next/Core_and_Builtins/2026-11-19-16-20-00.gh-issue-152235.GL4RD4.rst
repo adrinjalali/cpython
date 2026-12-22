@@ -1,0 +1,4 @@
+Building a :class:`set` or :class:`frozenset` subclass written in C from an
+iterable calls the subclass's :c:member:`~PyTypeObject.tp_alloc` again, and
+the :c:member:`~PyTypeObject.tp_alloc` slot of :class:`set` and
+:class:`frozenset` is :c:func:`PyType_GenericAlloc` again.

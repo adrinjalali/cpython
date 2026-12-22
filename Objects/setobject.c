@@ -1450,8 +1450,20 @@ make_new_set_untracked(PyTypeObject *type, PyObject *iterable)
 {
     assert(PyType_Check(type));
 
-    // fields are zero-initialized by _PyType_AllocNoTrack
-    PySetObject *so = (PySetObject *)_PyType_AllocNoTrack(type, 0);
+    PySetObject *so;
+    if (type->tp_alloc == PyType_GenericAlloc) {
+        // fields are zero-initialized by _PyType_AllocNoTrack
+        so = (PySetObject *)_PyType_AllocNoTrack(type, 0);
+    }
+    else {
+        // A subclass written in C with its own allocator, which returns
+        // zeroed memory too: use it, but keep the set untracked until it is
+        // full, like the others.
+        so = (PySetObject *)type->tp_alloc(type, 0);
+        if (so != NULL && _PyObject_GC_IS_TRACKED(so)) {
+            _PyObject_GC_UNTRACK(so);
+        }
+    }
     if (so == NULL) {
         return NULL;
     }
@@ -3039,7 +3051,7 @@ PyTypeObject PySet_Type = {
     0,                                  /* tp_descr_set */
     0,                                  /* tp_dictoffset */
     set_init,                           /* tp_init */
-    _PyType_AllocNoTrack,               /* tp_alloc */
+    PyType_GenericAlloc,                /* tp_alloc */
     set_new,                            /* tp_new */
     PyObject_GC_Del,                    /* tp_free */
     .tp_vectorcall = set_vectorcall,
@@ -3131,7 +3143,7 @@ PyTypeObject PyFrozenSet_Type = {
     0,                                  /* tp_descr_set */
     0,                                  /* tp_dictoffset */
     0,                                  /* tp_init */
-    _PyType_AllocNoTrack,               /* tp_alloc */
+    PyType_GenericAlloc,                /* tp_alloc */
     frozenset_new,                      /* tp_new */
     PyObject_GC_Del,                    /* tp_free */
     .tp_vectorcall = frozenset_vectorcall,
